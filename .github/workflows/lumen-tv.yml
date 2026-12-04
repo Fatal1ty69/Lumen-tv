@@ -1,11 +1,14 @@
-# Compile Lumen TV (APK Android TV) à chaque nouvel envoi de lumen.zip
+# Compile Lumen TV (APK Android TV) et Lumen Mobile (APK téléphone) à chaque nouvel envoi de lumen.zip
+# La version TV est construite et publiée exactement comme avant.
+# La version téléphone est construite ensuite, à partir des mêmes sources, et publiée dans une release séparée
+# (mobile-N, jamais "latest") : la Shield ne la voit jamais. Si elle échoue, la release TV est quand même publiée.
 name: Lumen TV
 
 on:
   push:
     paths:
-      - 'lumen.zip'
-      - '.github/workflows/lumen-tv.yml'
+      - lumen.zip
+      - .github/workflows/lumen-tv.yml
   workflow_dispatch:
 
 permissions:
@@ -15,49 +18,76 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Récupérer le dépôt
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Décompresser le projet
+      - name: Décompresser les sources
         run: unzip -q lumen.zip -d src
 
-      - name: Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Construire l'interface
+      # Version TV (inchangée)
+      - name: Construire l'interface (TV)
         working-directory: src/lumen
         env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
         run: |
           npm ci --no-audit --no-fund
           npx vite build
           npx cap sync android
 
-      - name: Construire l'APK
+      - name: Compiler l'APK TV
         working-directory: src/lumen/android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace -PlumenVersionCode=${{ github.run_number }} -PlumenVersionName=0.9.${{ github.run_number }}
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/lumen-tv.apk"
 
-      - name: Garder l'APK (onglet Actions)
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: lumen-tv
           path: lumen-tv.apk
 
-      - name: Publier l'APK (lien de téléchargement fixe)
+      - name: Publier la release TV
         uses: softprops/action-gh-release@v2
         with:
           tag_name: tv-${{ github.run_number }}
           name: Lumen TV 0.9.${{ github.run_number }}
           files: lumen-tv.apk
           make_latest: true
+
+      # Version téléphone (séparée, ne bloque jamais la TV)
+      - name: Construire l'interface (téléphone)
+        id: mweb
+        continue-on-error: true
+        working-directory: src/lumen
+        env:
+          VITE_LUMEN_FORM: phone
+        run: |
+          npx vite build
+          npx cap sync android
+
+      - name: Compiler l'APK téléphone
+        id: mapk
+        if: steps.mweb.outcome == 'success'
+        continue-on-error: true
+        working-directory: src/lumen/android
+        run: |
+          ./gradlew assembleRelease --no-daemon --stacktrace -PlumenVersionCode=${{ github.run_number }} -PlumenVersionName=0.9.${{ github.run_number }} -PlumenAppId=fr.alex.lumen.mobile -PlumenMainOrientation=portrait -PlumenPlayerOrientation=sensorLandscape
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/lumen-mobile.apk"
+
+      - name: Publier la release téléphone
+        if: steps.mapk.outcome == 'success'
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mobile-${{ github.run_number }}
+          name: Lumen Mobile 0.9.${{ github.run_number }}
+          files: lumen-mobile.apk
+          make_latest: false
